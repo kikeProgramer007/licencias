@@ -1,0 +1,120 @@
+// Servicio de licencias y versiones de los sistemas de Bitsys (PostgreSQL).
+// Sirve para todos los sistemas que se venden (farmacia, y los que vengan).
+// Convención: modelos y campos en camelCase; en la base, tablas y columnas en snake_case (@map).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum EstadoLicencia {
+  activa
+  revocada
+
+  @@map("estado_licencia")
+}
+
+enum OrigenActivacion {
+  en_linea // la activó el propio sistema por internet
+  manual   // la generó el administrador (código de equipo enviado por WhatsApp)
+
+  @@map("origen_activacion")
+}
+
+// Un producto que se vende (ej: Sistema de Farmacia).
+model Sistema {
+  id            Int      @id @default(autoincrement())
+  // Identificador que usa el sistema al activarse y consultar versiones (ej: "farmacia").
+  clave         String   @unique
+  nombre        String
+  // Prefijo de sus seriales (ej: "FARM" -> FARM-7K2QD-M9X4T-H3BZP).
+  prefijoSerial String   @unique @map("prefijo_serial")
+  descripcion   String   @default("")
+  // false = no se pueden crear licencias ni activar (las ya activadas siguen funcionando).
+  activo        Boolean  @default(true)
+  creadoEn      DateTime @default(now()) @map("creado_en")
+
+  licencias Licencia[]
+  versiones Version[]
+
+  @@map("sistema")
+}
+
+// Un serial vendido a una empresa para un sistema.
+model Licencia {
+  id              Int            @id @default(autoincrement())
+  sistemaId       Int            @map("sistema_id")
+  serial          String         @unique
+  // Nombre de la empresa: va dentro del certificado y el sistema lo muestra fijo.
+  empresa         String
+  contacto        String         @default("")
+  telefono        String         @default("")
+  notas           String         @default("")
+  // Cuántas PCs servidor pueden estar activadas a la vez con este serial (normalmente 1).
+  maxActivaciones Int            @default(1) @map("max_activaciones")
+  estado          EstadoLicencia @default(activa)
+  creadaEn        DateTime       @default(now()) @map("creada_en")
+  actualizadaEn   DateTime       @updatedAt @map("actualizada_en")
+
+  sistema      Sistema      @relation(fields: [sistemaId], references: [id], onDelete: Restrict)
+  activaciones Activacion[]
+
+  @@index([sistemaId])
+  @@map("licencia")
+}
+
+// Una PC donde se activó un serial.
+model Activacion {
+  id          Int              @id @default(autoincrement())
+  licenciaId  Int              @map("licencia_id")
+  // Código de equipo de la PC (XXXX-XXXX-XXXX-XXXX), sale de la placa madre.
+  equipo      String
+  nombrePc    String           @default("") @map("nombre_pc")
+  // Identificador de instalación que manda el sistema (opcional).
+  instalacion String           @default("")
+  version     String           @default("")
+  ip          String           @default("")
+  origen      OrigenActivacion @default(en_linea)
+  activadaEn  DateTime         @default(now()) @map("activada_en")
+  ultimaVezEn DateTime         @default(now()) @map("ultima_vez_en")
+  // Con fecha = el administrador la liberó (cambio de PC): ya no ocupa lugar.
+  liberadaEn  DateTime?        @map("liberada_en")
+
+  licencia Licencia @relation(fields: [licenciaId], references: [id], onDelete: Cascade)
+
+  @@index([licenciaId, liberadaEn])
+  @@index([equipo])
+  @@map("activacion")
+}
+
+// Un instalador publicado de un sistema.
+model Version {
+  id             Int       @id @default(autoincrement())
+  sistemaId      Int       @map("sistema_id")
+  // Ej: 2.3.0
+  version        String
+  notas          String    @default("")
+  // Nombre del archivo guardado en la carpeta de versiones.
+  archivo        String
+  // Nombre con el que se descarga (ej: FarmaciaSetup-2.3.0.exe).
+  nombreDescarga String    @map("nombre_descarga")
+  // Tamaño en bytes
+  tamano         Int
+  sha256         String
+  // false = subida pero aún no visible para los clientes.
+  publicada      Boolean   @default(false)
+  // true = el sistema insiste en actualizar (correcciones importantes).
+  obligatoria    Boolean   @default(false)
+  descargas      Int       @default(0)
+  creadaEn       DateTime  @default(now()) @map("creada_en")
+  publicadaEn    DateTime? @map("publicada_en")
+
+  sistema Sistema @relation(fields: [sistemaId], references: [id], onDelete: Restrict)
+
+  @@unique([sistemaId, version])
+  @@map("version")
+}
