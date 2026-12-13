@@ -1,5 +1,7 @@
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -31,7 +33,6 @@ import {
   ultimaVersionSchema,
   type EditarVersionDto,
   type ListarVersionesDto,
-  type SubirVersionDto,
   type UltimaVersionDto,
 } from './versiones.schemas.js';
 
@@ -84,7 +85,13 @@ export class VersionesAdminController {
         archivo: { type: 'string', format: 'binary' },
         sistema: { type: 'string', example: 'farmacia' },
         version: { type: 'string', example: '2.3.0' },
-        notas: { type: 'string', example: 'Compartir acceso por WhatsApp y licencias.' },
+        notas: {
+          type: 'string',
+          format: 'textarea',
+          maxLength: 5000,
+          description: 'Notas de la versión. Puedes pegar varias líneas.',
+          example: '- Mejoras en ventas.\n- Nuevos reportes.',
+        },
         publicar: { type: 'string', enum: ['true', 'false'], default: 'false' },
         obligatoria: { type: 'string', enum: ['true', 'false'], default: 'false' },
       },
@@ -97,8 +104,18 @@ export class VersionesAdminController {
       limits: { fileSize: config().maxInstaladorBytes, files: 1 },
     }),
   )
-  subir(@UploadedFile() archivo: Express.Multer.File | undefined, @Body({ schema: subirVersionSchema }) dto: SubirVersionDto) {
-    return this.versiones.subir(archivo, dto);
+  async subir(@UploadedFile() archivo: Express.Multer.File | undefined, @Body() campos: unknown) {
+    // @Body({ schema }) sustituye el esquema multipart de @ApiBody y oculta el archivo.
+    // Multer ya escribió el temporal cuando validamos los campos de texto.
+    const resultado = subirVersionSchema.safeParse(campos);
+    if (!resultado.success) {
+      if (archivo) await rm(archivo.path, { force: true });
+      throw new BadRequestException({
+        message: 'Datos no válidos',
+        errores: resultado.error.issues.map((issue) => ({ campo: issue.path.join('.'), mensaje: issue.message })),
+      });
+    }
+    return this.versiones.subir(archivo, resultado.data);
   }
 
   @ApiOperation({ summary: 'Listar versiones (publicadas y no publicadas); filtrar por sistema' })
