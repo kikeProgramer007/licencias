@@ -1,5 +1,4 @@
 import { rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import {
   BadRequestException,
   Body,
@@ -100,7 +99,9 @@ export class VersionesAdminController {
   @Post()
   @UseInterceptors(
     FileInterceptor('archivo', {
-      storage: diskStorage({ destination: tmpdir() }),
+      // Multer usa un nombre aleatorio en el mismo volumen que el instalador final.
+      // Así rename sigue siendo atómico aunque /tmp pertenezca a otro montaje.
+      storage: diskStorage({ destination: config().dirVersiones }),
       limits: { fileSize: config().maxInstaladorBytes, files: 1 },
     }),
   )
