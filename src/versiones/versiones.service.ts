@@ -3,6 +3,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type { Version } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SistemasService } from '../sistemas/sistemas.service.js';
 import { config } from '../config.js';
@@ -15,6 +16,8 @@ const SISTEMA = { select: { clave: true, nombre: true } } as const;
 
 @Injectable()
 export class VersionesService {
+  // Una entrada por sistema. Compartir también la lectura en curso entre clientes.
+  private readonly cache = new Map<string, { vence: number; lectura: Promise<Version | null> }>();
   private readonly log = new Logger('Versiones');
 
   constructor(
@@ -53,6 +56,7 @@ export class VersionesService {
         },
         include: { sistema: SISTEMA },
       });
+      this.cache.delete(sistema.clave);
       this.log.log(`Subida ${sistema.clave} ${dto.version} (${Math.round(archivo.size / 1024 / 1024)} MB)${dto.publicar ? ', publicada' : ''}`);
       return v;
     } finally {
@@ -68,23 +72,42 @@ export class VersionesService {
   async editar(id: number, dto: EditarVersionDto) {
     const v = await this.prisma.version.findUnique({ where: { id } });
     if (!v) throw new NotFoundException('No existe esa versión');
-    return this.prisma.version.update({
+    const editada = await this.prisma.version.update({
       where: { id },
       data: { ...dto, publicadaEn: dto.publicada && !v.publicada ? new Date() : dto.publicada === false ? null : undefined },
       include: { sistema: SISTEMA },
     });
+    this.cache.delete(editada.sistema.clave);
+    return editada;
   }
 
   async eliminar(id: number) {
     const v = await this.prisma.version.findUnique({ where: { id } });
     if (!v) throw new NotFoundException('No existe esa versión');
-    await this.prisma.version.delete({ where: { id } });
+    const eliminada = await this.prisma.version.delete({ where: { id }, include: { sistema: SISTEMA } });
+    this.cache.delete(eliminada.sistema.clave);
     await rm(join(config().dirVersiones, v.archivo), { force: true });
     return { eliminada: v.version };
   }
 
   /** La versión publicada más nueva de un sistema (o null si todavía no hay ninguna). */
   async ultima(clave: string) {
+    const key = clave.trim().toLowerCase();
+    const previa = this.cache.get(key);
+    if (previa && previa.vence > Date.now()) return previa.lectura;
+
+    const lectura = this.leerUltima(key);
+    this.cache.set(key, { vence: Date.now() + 5 * 60_000, lectura });
+    try {
+      return await lectura;
+    } catch (error) {
+      // No conservar fallos ni descartar una lectura posterior a una publicación.
+      if (this.cache.get(key)?.lectura === lectura) this.cache.delete(key);
+      throw error;
+    }
+  }
+
+  private async leerUltima(clave: string): Promise<Version | null> {
     const sistema = await this.sistemas.porClave(clave);
     const publicadas = await this.prisma.version.findMany({ where: { sistemaId: sistema.id, publicada: true } });
     return publicadas.sort((a, b) => compararVersiones(b.version, a.version))[0] ?? null;
